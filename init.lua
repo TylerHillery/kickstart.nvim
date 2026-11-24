@@ -252,8 +252,10 @@ require('lazy').setup({
   {
     -- Highlight, edit, and navigate code
     'nvim-treesitter/nvim-treesitter',
+    branch = 'main',
+    lazy = false,
     dependencies = {
-      'nvim-treesitter/nvim-treesitter-textobjects',
+      { 'nvim-treesitter/nvim-treesitter-textobjects', branch = 'main' },
     },
     build = ':TSUpdate',
   },
@@ -457,77 +459,74 @@ vim.keymap.set('n', '<leader>sr', require('telescope.builtin').resume, { desc = 
 
 -- [[ Configure Treesitter ]]
 -- See `:help nvim-treesitter`
--- Defer Treesitter setup after first render to improve startup time of 'nvim {filename}'
-vim.defer_fn(function()
-  require('nvim-treesitter.configs').setup {
-    -- Add languages to be installed here that you want installed for treesitter
-    ensure_installed = { 'c', 'cpp', 'go', 'lua', 'python', 'rust', 'tsx', 'javascript', 'typescript', 'vimdoc', 'vim', 'bash' },
+do
+  local treesitter = require('nvim-treesitter')
+  local languages = { 'c', 'cpp', 'go', 'lua', 'python', 'rust', 'tsx', 'javascript', 'typescript', 'vimdoc', 'vim', 'bash', 'markdown', 'markdown_inline' }
+  treesitter.setup {}
 
-    -- Autoinstall languages that are not installed. Defaults to false (but you can change for yourself!)
-    auto_install = false,
-    -- Install languages synchronously (only applied to `ensure_installed`)
-    sync_install = false,
-    -- List of parsers to ignore installing
-    ignore_install = {},
-    -- You can specify additional Treesitter modules here: -- For example: -- playground = {--enable = true,-- },
-    modules = {},
-    highlight = { enable = true },
-    indent = { enable = true },
-    incremental_selection = {
-      enable = true,
-      keymaps = {
-        init_selection = '<c-space>',
-        node_incremental = '<c-space>',
-        scope_incremental = '<c-s>',
-        node_decremental = '<M-space>',
-      },
-    },
-    textobjects = {
-      select = {
-        enable = true,
-        lookahead = true, -- Automatically jump forward to textobj, similar to targets.vim
-        keymaps = {
-          -- You can use the capture groups defined in textobjects.scm
-          ['aa'] = '@parameter.outer',
-          ['ia'] = '@parameter.inner',
-          ['af'] = '@function.outer',
-          ['if'] = '@function.inner',
-          ['ac'] = '@class.outer',
-          ['ic'] = '@class.inner',
-        },
-      },
-      move = {
-        enable = true,
-        set_jumps = true, -- whether to set jumps in the jumplist
-        goto_next_start = {
-          [']m'] = '@function.outer',
-          [']]'] = '@class.outer',
-        },
-        goto_next_end = {
-          [']M'] = '@function.outer',
-          [']['] = '@class.outer',
-        },
-        goto_previous_start = {
-          ['[m'] = '@function.outer',
-          ['[['] = '@class.outer',
-        },
-        goto_previous_end = {
-          ['[M'] = '@function.outer',
-          ['[]'] = '@class.outer',
-        },
-      },
-      swap = {
-        enable = true,
-        swap_next = {
-          ['<leader>a'] = '@parameter.inner',
-        },
-        swap_previous = {
-          ['<leader>A'] = '@parameter.inner',
-        },
-      },
-    },
+  local function attach(buf)
+    if not vim.api.nvim_buf_is_valid(buf) then return end
+    local lang = vim.treesitter.language.get_lang(vim.bo[buf].filetype)
+    if not lang or not vim.treesitter.language.add(lang) then return end
+    vim.treesitter.start(buf, lang)
+    if vim.treesitter.query.get(lang, 'indents') then
+      vim.bo[buf].indentexpr = "v:lua.require'nvim-treesitter'.indentexpr()"
+    end
+  end
+
+  vim.api.nvim_create_autocmd('FileType', {
+    group = vim.api.nvim_create_augroup('CustomTreesitter', { clear = true }),
+    callback = function(event)
+      attach(event.buf)
+    end,
+  })
+  treesitter.install(languages):await(function()
+    for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+      if vim.api.nvim_buf_is_loaded(buf) then attach(buf) end
+    end
+  end)
+
+  require('nvim-treesitter-textobjects').setup {
+    select = { lookahead = true },
+    move = { set_jumps = true },
   }
-end, 0)
+  for key, capture in pairs {
+    aa = '@parameter.outer', ia = '@parameter.inner',
+    af = '@function.outer', ['if'] = '@function.inner',
+    ac = '@class.outer', ic = '@class.inner',
+  } do
+    vim.keymap.set({ 'x', 'o' }, key, function()
+      require('nvim-treesitter-textobjects.select').select_textobject(capture, 'textobjects')
+    end, { desc = 'Select ' .. capture })
+  end
+  for method, mappings in pairs {
+    goto_next_start = { [']m'] = '@function.outer', [']]'] = '@class.outer' },
+    goto_next_end = { [']M'] = '@function.outer', [']['] = '@class.outer' },
+    goto_previous_start = { ['[m'] = '@function.outer', ['[['] = '@class.outer' },
+    goto_previous_end = { ['[M'] = '@function.outer', ['[]'] = '@class.outer' },
+  } do
+    for key, capture in pairs(mappings) do
+      vim.keymap.set({ 'n', 'x', 'o' }, key, function()
+        require('nvim-treesitter-textobjects.move')[method](capture, 'textobjects')
+      end, { desc = method .. ' ' .. capture })
+    end
+  end
+  vim.keymap.set('n', '<leader>a', function()
+    require('nvim-treesitter-textobjects.swap').swap_next('@parameter.inner')
+  end, { desc = 'Swap next parameter' })
+  vim.keymap.set('n', '<leader>A', function()
+    require('nvim-treesitter-textobjects.swap').swap_previous('@parameter.inner')
+  end, { desc = 'Swap previous parameter' })
+
+  -- Neovim 0.12 provides selection itself (also available as visual an/in).
+  -- The old plugin's scope-specific Ctrl-S feature is no longer configured.
+  vim.keymap.set({ 'n', 'x' }, '<C-Space>', function()
+    vim.treesitter.select('parent')
+  end, { desc = 'Expand syntax selection' })
+  vim.keymap.set('x', '<M-Space>', function()
+    vim.treesitter.select('child')
+  end, { desc = 'Shrink syntax selection' })
+end
 
 -- [[ Configure LSP ]]
 --  This function gets run when an LSP connects to a particular buffer.
